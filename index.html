@@ -86,6 +86,12 @@ async function drawTrains() {
     if (!color) return;
     const p = add('trains', 'path', {class:'train', stroke:color,
       d:point(xy(t.attributes.latitude, t.attributes.longitude))});
+    const b = t.attributes.bearing;
+    if (b != null) {
+      const [x, y] = xy(t.attributes.latitude, t.attributes.longitude);
+      add('trains', 'path', {d:'M0 -6L2.4 -2.4H-2.4Z', fill:color, stroke:'#fff', 'stroke-width':.4,
+        transform:`translate(${x} ${y}) rotate(${b})`});
+    }
     const rel = t.relationships;
     const stop = extra['stop' + rel.stop?.data?.id]?.name;
     const dest = extra['trip' + rel.trip?.data?.id]?.headsign;
