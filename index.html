@@ -14,11 +14,14 @@ svg{flex:1;min-height:0;width:100%}
 .track{fill:none;stroke:#dfe8df;stroke-opacity:.35;stroke-width:1.5;vector-effect:non-scaling-stroke}
 .dot{stroke:#dfe8df;stroke-opacity:.7;stroke-linecap:round;stroke-width:4;vector-effect:non-scaling-stroke}
 .train{stroke-linecap:round;stroke-width:9;vector-effect:non-scaling-stroke}
+#info{padding:12px 16px 24px;min-height:3em;font-size:15px;background:#08301f}
+.train,.dot{cursor:pointer}
 </style>
 </head>
 <body>
-<header><h1>Boston</h1><div id="status">Loading track…</div></header>
+<header><h1>Boston</h1><div id="status">Loading track…</div><div>Big circles are trains. Small white dots are stations.</div></header>
 <svg id="map" aria-label="Live MBTA train positions"><g id="tracks"></g><g id="stops"></g><g id="trains"></g></svg>
+<div id="info" aria-live="polite">Tap a train or station for details.</div>
 <script>
 const API = 'https://api-v3.mbta.com';
 const COLORS = {Red:'#ff3b30', Mattapan:'#ff3b30', Orange:'#ffb000', Blue:'#3d7bff',
@@ -30,7 +33,8 @@ const xy = (lat, lon) => [lon * 0.739 * 1000, -lat * 1000];
 async function get(path) {
   const r = await fetch(API + path);
   if (!r.ok) throw new Error('MBTA returned ' + r.status);
-  return (await r.json()).data;
+  const json = await r.json();
+  return path.includes('include=') ? json : json.data;
 }
 function decode(s) {
   let i = 0, lat = 0, lon = 0; const out = [];
@@ -65,21 +69,30 @@ async function drawMap() {
     minX = Math.min(minX, x); maxX = Math.max(maxX, x);
     minY = Math.min(minY, y); maxY = Math.max(maxY, y);
     add('stops', 'path', {class:'dot', d:point([x, y])})
-      .appendChild(document.createElementNS('http://www.w3.org/2000/svg','title'))
-      .textContent = s.attributes.name;
+      .onclick = () => $('info').textContent = s.attributes.name + ' station';
   });
   $('map').setAttribute('viewBox', `${minX-5} ${minY-5} ${maxX-minX+10} ${maxY-minY+10}`);
 }
 
 async function drawTrains() {
-  const trains = await get('/vehicles?filter[route_type]=0,1');
+  const json = await get('/vehicles?filter[route_type]=0,1&include=stop,trip');
+  const trains = json.data;
+  const extra = {};
+  (json.included || []).forEach(x => extra[x.type + x.id] = x.attributes);
+  const WHERE = {STOPPED_AT:'Stopped at', INCOMING_AT:'Arriving at', IN_TRANSIT_TO:'Heading to'};
   $('trains').textContent = '';
   trains.forEach(t => {
     const color = COLORS[t.relationships.route.data?.id];
     if (!color) return;
     const p = add('trains', 'path', {class:'train', stroke:color,
       d:point(xy(t.attributes.latitude, t.attributes.longitude))});
-    p.style.filter = `drop-shadow(0 0 5px ${color})`;
+    const rel = t.relationships;
+    const stop = extra['stop' + rel.stop?.data?.id]?.name;
+    const dest = extra['trip' + rel.trip?.data?.id]?.headsign;
+    const line = rel.route.data.id.replace('Green-', 'Green Line ');
+    p.onclick = () => $('info').textContent =
+      line + (line.includes('Line') ? '' : ' Line') + ' train' + (dest ? ' to ' + dest : '') + '. ' +
+      (stop ? `${WHERE[t.attributes.current_status] || 'Near'} ${stop}.` : 'Station not reported.');
   });
   $('status').textContent = trains.length
     ? `${trains.length} trains, updated ${new Date().toLocaleTimeString()}`
