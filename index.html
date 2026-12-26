@@ -18,10 +18,12 @@ svg{flex:1;min-height:0;width:100%}
 .train,.dot{cursor:pointer}
 button{margin-top:8px;padding:8px 12px;font:inherit;font-size:14px;background:none;color:inherit;border:1px solid #dfe8df;border-radius:6px}
 .track.cr{stroke:#c77dff;stroke-opacity:.5}
+#info{white-space:pre-line;max-height:32vh;overflow:auto}
+#counts{font-size:13px;line-height:1.5}
 </style>
 </head>
 <body>
-<header><h1>Boston</h1><div id="status">Loading track…</div><div>Big circles are trains. Small white dots are stations. Purple is commuter rail.</div><button id="toggle">Hide commuter rail</button></header>
+<header><h1>Boston</h1><div id="status">Loading track…</div><div>Big circles are trains. Small white dots are stations. Purple is commuter rail.</div><div id="counts"></div><button id="toggle">Hide commuter rail</button></header>
 <svg id="map" aria-label="Live MBTA train positions"><g id="tracks"></g><g id="stops"></g><g id="trains"></g></svg>
 <div id="info" aria-live="polite">Tap a train or station for details.</div>
 <script>
@@ -88,6 +90,19 @@ async function drawMap() {
 async function drawTrains() {
   const json = await get('/vehicles?filter[route_type]=0,1,2&include=stop,trip');
   const trains = json.data;
+  const totals = {};
+  trains.forEach(t => {
+    const id = t.relationships.route.data?.id || 'Other';
+    const name = id.replace('CR-', '').replace('Green-', 'Green ');
+    const group = id.startsWith('CR-') ? 'Commuter' : 'Subway';
+    totals[group] = totals[group] || {};
+    totals[group][name] = (totals[group][name] || 0) + 1;
+  });
+  $('counts').textContent = '';
+  Object.keys(totals).sort().reverse().forEach(g => {
+    const row = $('counts').appendChild(document.createElement('div'));
+    row.textContent = g + ': ' + Object.keys(totals[g]).sort().map(n => `${n} ${totals[g][n]}`).join(', ');
+  });
   const extra = {};
   (json.included || []).forEach(x => extra[x.type + x.id] = x.attributes);
   const WHERE = {STOPPED_AT:'Stopped at', INCOMING_AT:'Arriving at', IN_TRANSIT_TO:'Heading to'};
@@ -111,12 +126,12 @@ async function drawTrains() {
     const stop = extra['stop' + rel.stop?.data?.id]?.name;
     const dest = extra['trip' + rel.trip?.data?.id]?.headsign;
     const line = cr ? id.slice(3) + ' commuter rail' : id.replace('Green-', 'Green Line ');
-    p.onclick = () => $('info').textContent =
+    p.onclick = () => showTrip(rel.trip?.data?.id,
       line + (cr || line.includes('Line') ? '' : ' Line') + ' train' + (dest ? ' to ' + dest : '') + '. ' +
-      (stop ? `${WHERE[t.attributes.current_status] || 'Near'} ${stop}.` : 'Station not reported.');
+      (stop ? `${WHERE[t.attributes.current_status] || 'Near'} ${stop}.` : 'Station not reported.'));
   });
   $('status').textContent = trains.length
-    ? `${$('trains').querySelectorAll('.train').length} trains, updated ${new Date().toLocaleTimeString()}`
+    ? `${trains.length} trains, updated ${new Date().toLocaleTimeString()}`
     : 'No trains reporting right now. Service usually pauses overnight.';
 }
 
@@ -126,6 +141,35 @@ $('toggle').onclick = () => {
   document.querySelectorAll('.cr').forEach(e => e.style.display = showCR ? '' : 'none');
   if (boxes.all) { frame(); drawTrains().catch(() => {}); }
 };
+
+const clock = t => new Date(t).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+let tapped = 0;
+async function showTrip(trip, title) {
+  const mine = ++tapped;
+  $('info').textContent = title + '\nLoading schedule…';
+  try {
+    if (!trip) throw new Error();
+    const q = '?filter[trip]=' + encodeURIComponent(trip) + '&include=stop';
+    const [plan, live] = await Promise.all([get('/schedules' + q), get('/predictions' + q)]);
+    const names = {};
+    [...(plan.included || []), ...(live.included || [])].forEach(x => names[x.id] = x.attributes.name);
+    const rows = {};
+    const put = (list, key) => list.forEach(r => {
+      const a = r.attributes, stop = r.relationships.stop.data?.id;
+      const row = rows[a.stop_sequence] = rows[a.stop_sequence] || {};
+      row.name = row.name || names[stop] || stop;
+      row[key] = a.arrival_time || a.departure_time;
+    });
+    put(plan.data, 'due'); put(live.data, 'now');
+    const lines = Object.keys(rows).sort((a, b) => a - b).map(n => {
+      const r = rows[n];
+      return `${r.name}: ${r.due ? clock(r.due) : 'not scheduled'}` + (r.now ? ` (expected ${clock(r.now)})` : '');
+    });
+    if (mine === tapped) $('info').textContent = title + '\n' + (lines.join('\n') || 'No schedule available for this train.');
+  } catch (e) {
+    if (mine === tapped) $('info').textContent = title + '\nCouldn’t load the schedule. Tap the train to try again.';
+  }
+}
 
 let mapReady = false;
 async function tick() {
