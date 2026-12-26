@@ -16,16 +16,20 @@ svg{flex:1;min-height:0;width:100%}
 .train{stroke-linecap:round;stroke-width:9;vector-effect:non-scaling-stroke}
 #info{padding:12px 16px 24px;min-height:3em;font-size:15px;background:#08301f}
 .train,.dot{cursor:pointer}
+button{margin-top:8px;padding:8px 12px;font:inherit;font-size:14px;background:none;color:inherit;border:1px solid #dfe8df;border-radius:6px}
+.track.cr{stroke:#c77dff;stroke-opacity:.5}
 </style>
 </head>
 <body>
-<header><h1>Boston</h1><div id="status">Loading track…</div><div>Big circles are trains. Small white dots are stations.</div></header>
+<header><h1>Boston</h1><div id="status">Loading track…</div><div>Big circles are trains. Small white dots are stations. Purple is commuter rail.</div><button id="toggle">Hide commuter rail</button></header>
 <svg id="map" aria-label="Live MBTA train positions"><g id="tracks"></g><g id="stops"></g><g id="trains"></g></svg>
 <div id="info" aria-live="polite">Tap a train or station for details.</div>
 <script>
 const API = 'https://api-v3.mbta.com';
 const COLORS = {Red:'#ff3b30', Mattapan:'#ff3b30', Orange:'#ffb000', Blue:'#3d7bff',
   'Green-B':'#1dffa0', 'Green-C':'#1dffa0', 'Green-D':'#1dffa0', 'Green-E':'#1dffa0'};
+let showCR = true;
+const boxes = {};
 const $ = id => document.getElementById(id);
 // longitude is shrunk to match latitude at Boston; y is flipped so north is up
 const xy = (lat, lon) => [lon * 0.739 * 1000, -lat * 1000];
@@ -54,56 +58,74 @@ function add(group, tag, attrs) {
 }
 const point = ([x, y]) => `M${x} ${y}h0`;
 
+function frame() {
+  const [a, b, c, d] = boxes[showCR ? 'all' : 'subway'];
+  $('map').setAttribute('viewBox', `${a-5} ${b-5} ${c-a+10} ${d-b+10}`);
+}
 async function drawMap() {
-  const ids = Object.keys(COLORS);
-  const shapes = await Promise.all(ids.map(id => get('/shapes?filter[route]=' + id)));
+  const crIds = (await get('/routes?filter[type]=2')).map(r => r.id);
+  const subway = await get('/shapes?filter[route]=' + Object.keys(COLORS).join(','));
+  const rail = await get('/shapes?filter[route]=' + crIds.join(','));
   const stops = await get('/stops?filter[route_type]=0,1');
+  const crStops = await get('/stops?filter[route_type]=2');
   $('tracks').textContent = ''; $('stops').textContent = '';
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  shapes.flat().forEach(s => {
-    const pts = decode(s.attributes.polyline);
-    add('tracks', 'path', {class:'track', d:'M' + pts.join('L')});
-  });
-  stops.forEach(s => {
-    const [x, y] = xy(s.attributes.latitude, s.attributes.longitude);
-    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
-    add('stops', 'path', {class:'dot', d:point([x, y])})
+  [[rail, 'track cr'], [subway, 'track']].forEach(([list, cls]) => list.forEach(s =>
+    add('tracks', 'path', {class:cls, d:'M' + decode(s.attributes.polyline).join('L')})));
+  const bounds = list => {
+    const p = list.map(s => xy(s.attributes.latitude, s.attributes.longitude));
+    const x = p.map(q => q[0]), y = p.map(q => q[1]);
+    return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
+  };
+  boxes.subway = bounds(stops);
+  boxes.all = bounds(stops.concat(crStops));
+  [[crStops, 'dot cr'], [stops, 'dot']].forEach(([list, cls]) => list.forEach(s => {
+    add('stops', 'path', {class:cls, d:point(xy(s.attributes.latitude, s.attributes.longitude))})
       .onclick = () => $('info').textContent = s.attributes.name + ' station';
-  });
-  $('map').setAttribute('viewBox', `${minX-5} ${minY-5} ${maxX-minX+10} ${maxY-minY+10}`);
+  }));
+  frame();
 }
 
 async function drawTrains() {
-  const json = await get('/vehicles?filter[route_type]=0,1&include=stop,trip');
+  const json = await get('/vehicles?filter[route_type]=0,1,2&include=stop,trip');
   const trains = json.data;
   const extra = {};
   (json.included || []).forEach(x => extra[x.type + x.id] = x.attributes);
   const WHERE = {STOPPED_AT:'Stopped at', INCOMING_AT:'Arriving at', IN_TRANSIT_TO:'Heading to'};
   $('trains').textContent = '';
   trains.forEach(t => {
-    const color = COLORS[t.relationships.route.data?.id];
-    if (!color) return;
+    const id = t.relationships.route.data?.id || '';
+    const cr = id.startsWith('CR-');
+    const color = cr ? '#c77dff' : COLORS[id];
+    if (!color || (cr && !showCR)) return;
     const p = add('trains', 'path', {class:'train', stroke:color,
       d:point(xy(t.attributes.latitude, t.attributes.longitude))});
     const b = t.attributes.bearing;
+    const v = $('map').viewBox.baseVal;
+    const k = 2 * Math.max(v.width / $('map').clientWidth, v.height / $('map').clientHeight);
     if (b != null) {
       const [x, y] = xy(t.attributes.latitude, t.attributes.longitude);
       add('trains', 'path', {d:'M0 -6L2.4 -2.4H-2.4Z', fill:color, stroke:'#fff', 'stroke-width':.4,
-        transform:`translate(${x} ${y}) rotate(${b})`});
+        transform:`translate(${x} ${y}) rotate(${b}) scale(${k})`});
     }
     const rel = t.relationships;
     const stop = extra['stop' + rel.stop?.data?.id]?.name;
     const dest = extra['trip' + rel.trip?.data?.id]?.headsign;
-    const line = rel.route.data.id.replace('Green-', 'Green Line ');
+    const line = cr ? id.slice(3) + ' commuter rail' : id.replace('Green-', 'Green Line ');
     p.onclick = () => $('info').textContent =
-      line + (line.includes('Line') ? '' : ' Line') + ' train' + (dest ? ' to ' + dest : '') + '. ' +
+      line + (cr || line.includes('Line') ? '' : ' Line') + ' train' + (dest ? ' to ' + dest : '') + '. ' +
       (stop ? `${WHERE[t.attributes.current_status] || 'Near'} ${stop}.` : 'Station not reported.');
   });
   $('status').textContent = trains.length
-    ? `${trains.length} trains, updated ${new Date().toLocaleTimeString()}`
+    ? `${$('trains').querySelectorAll('.train').length} trains, updated ${new Date().toLocaleTimeString()}`
     : 'No trains reporting right now. Service usually pauses overnight.';
 }
+
+$('toggle').onclick = () => {
+  showCR = !showCR;
+  $('toggle').textContent = (showCR ? 'Hide' : 'Show') + ' commuter rail';
+  document.querySelectorAll('.cr').forEach(e => e.style.display = showCR ? '' : 'none');
+  if (boxes.all) { frame(); drawTrains().catch(() => {}); }
+};
 
 let mapReady = false;
 async function tick() {
