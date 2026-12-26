@@ -20,12 +20,19 @@ button{margin-top:8px;padding:8px 12px;font:inherit;font-size:14px;background:no
 .track.cr{stroke:#c77dff;stroke-opacity:.5}
 #info{white-space:pre-line;max-height:32vh;overflow:auto}
 #counts{font-size:13px;line-height:1.5}
+header{padding:8px 16px}
+h1{font-size:22px}
+summary{font-size:14px;padding:6px 0}
+#sheet{position:fixed;left:0;right:0;bottom:0;background:#08301f;max-height:45%;overflow:auto;border-top:1px solid #dfe8df}
+#sheet[hidden]{display:none}
+#info{max-height:none;background:none;padding-top:0}
+#close{position:sticky;top:0;float:right;margin:8px;background:#08301f}
 </style>
 </head>
 <body>
-<header><h1>Boston</h1><div id="status">Loading track…</div><div>Big circles are trains. Small white dots are stations. Purple is commuter rail.</div><div id="counts"></div><button id="toggle">Hide commuter rail</button></header>
+<header><h1>Boston</h1><div id="status">Loading track…</div><details><summary>Trains by line and map key</summary><div id="counts"></div><div style="font-size:13px">Big circles are trains. Small white dots are stations. Purple is commuter rail.</div></details><button id="toggle">Hide commuter rail</button></header>
 <svg id="map" aria-label="Live MBTA train positions"><g id="tracks"></g><g id="stops"></g><g id="trains"></g></svg>
-<div id="info" aria-live="polite">Tap a train or station for details.</div>
+<div id="sheet" hidden><button id="close">Close</button><div id="info" aria-live="polite"></div></div>
 <script>
 const API = 'https://api-v3.mbta.com';
 const COLORS = {Red:'#ff3b30', Mattapan:'#ff3b30', Orange:'#ffb000', Blue:'#3d7bff',
@@ -170,6 +177,9 @@ async function showTrip(trip, title) {
     if (mine === tapped) $('info').textContent = title + '\nCouldn’t load the schedule. Tap the train to try again.';
   }
 }
+
+new MutationObserver(() => $('sheet').hidden = false).observe($('info'), {childList:true});
+$('close').onclick = () => { tapped++; $('sheet').hidden = true; };
 
 let mapReady = false;
 async function tick() {
